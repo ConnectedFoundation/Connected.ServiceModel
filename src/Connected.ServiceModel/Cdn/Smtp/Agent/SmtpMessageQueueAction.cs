@@ -48,6 +48,7 @@ internal sealed class SmtpMessageQueueAction(
 		if (smtpMessage is null)
 		{
 			logger.LogWarning("{Message} ({Id})", SR.WrnMessageNotFound, Dto.Id);
+			await Save(recipient, SmtpMessageRecipientStatus.Error);
 			return;
 		}
 
@@ -60,6 +61,7 @@ internal sealed class SmtpMessageQueueAction(
 		if (Message.Expire <= DateTimeOffset.UtcNow)
 		{
 			logger.LogWarning("{Message} ({Id})", SR.WrnExpired, Dto.Id);
+			await Save(recipient, SmtpMessageRecipientStatus.Error);
 			return;
 		}
 
@@ -96,14 +98,11 @@ internal sealed class SmtpMessageQueueAction(
 
 		foreach (var middleware in middlewares)
 		{
+			bool handled;
+
 			try
 			{
-				if (await middleware.Invoke(dispatcherDto))
-				{
-					await Success(recipient);
-
-					return true;
-				}
+				handled = await middleware.Invoke(dispatcherDto);
 			}
 			catch (SmtpException ex)
 			{
@@ -125,6 +124,13 @@ internal sealed class SmtpMessageQueueAction(
 
 				throw;
 			}
+
+			if (handled)
+			{
+				await Success(recipient);
+
+				return true;
+			}
 		}
 
 		return false;
@@ -137,6 +143,7 @@ internal sealed class SmtpMessageQueueAction(
 		if (domain is null)
 		{
 			logger.LogWarning("{Message} {Domain}", SR.WrnCouldNotResolveDomain, recipient.Email);
+			await Save(recipient, SmtpMessageRecipientStatus.Error);
 			return;
 		}
 
@@ -177,8 +184,6 @@ internal sealed class SmtpMessageQueueAction(
 
 			connection.Connect(token);
 			connection.Send(token, email, recipient.Email);
-
-			await Success(recipient);
 		}
 		catch (SmtpException ex)
 		{
@@ -206,6 +211,8 @@ internal sealed class SmtpMessageQueueAction(
 
 			throw;
 		}
+
+		await Success(recipient);
 	}
 
 	private async Task Success(ISmtpMessageRecipient recipient)
@@ -217,7 +224,17 @@ internal sealed class SmtpMessageQueueAction(
 	{
 		logger.LogError("{Message}", message);
 
-		await Save(recipient, SmtpMessageRecipientStatus.Error);
+		/*
+		 * Error is final for whoever reads the status (a notice is failed for good on it), so it is written only when no
+		 * attempt is left. Until then the recipient keeps waiting and the message is retried later.
+		 */
+		if (Message.DequeueCount >= Message.MaxDequeueCount)
+		{
+			await Save(recipient, SmtpMessageRecipientStatus.Error);
+
+			return;
+		}
+
 		await Postpone(TimeSpan.FromMinutes(Math.Clamp(delay, 1, MaxRetryDelayMinutes)));
 	}
 
