@@ -6,7 +6,7 @@ using System.Net.Sockets;
 
 namespace Connected.ServiceModel.Cdn.Smtp.Agent.Connections;
 
-internal sealed class SmtpConnection(string domain) : ISmtpConnection
+internal sealed class SmtpConnection(string domain, string? hostName) : ISmtpConnection
 {
 	private SmtpClient? _client = null;
 	private SmtpConnectionState _state = SmtpConnectionState.Idle;
@@ -34,6 +34,13 @@ internal sealed class SmtpConnection(string domain) : ISmtpConnection
 		{
 			_client ??= new SmtpClient();
 
+			/*
+			 * The name announced in HELO/EHLO. Left unset, the client announces the machine's host name, which in a container
+			 * is a generated name that does not exist in DNS, and receiving servers (and blocklists) reject or list that.
+			 */
+			if (!string.IsNullOrWhiteSpace(hostName))
+				_client.LocalDomain = hostName;
+
 			if (_client.IsConnected)
 				return;
 
@@ -47,7 +54,6 @@ internal sealed class SmtpConnection(string domain) : ISmtpConnection
 			if (string.IsNullOrWhiteSpace(server))
 				throw new SmtpException(SmtpExceptionType.CannotResolveDomain, Domain);
 
-			//_client.LocalDomain = configuration.HostName;
 
 			try
 			{

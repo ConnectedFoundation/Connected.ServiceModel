@@ -1,9 +1,10 @@
-﻿using Connected.ServiceModel.Cdn.Smtp.Agent.Connections.Dtos;
+﻿using Connected.ServiceModel.Cdn.Smtp.Agent.Configuration;
+using Connected.ServiceModel.Cdn.Smtp.Agent.Connections.Dtos;
 using Connected.Services;
 using Connected.Threading;
 
 namespace Connected.ServiceModel.Cdn.Smtp.Agent.Connections.Ops;
-internal class Select(ISmtpConnectionCache cache)
+internal class Select(ISmtpConnectionCache cache, SmtpConfiguration configuration)
 	: ServiceFunction<ISelectSmtpConnectionDto, ISmtpConnection?>
 {
 	private const int ConcurrentLimit = 5;
@@ -35,7 +36,7 @@ internal class Select(ISmtpConnectionCache cache)
 				else
 				{
 
-					var newConnection = new SmtpConnection(Dto.Domain)
+					var newConnection = new SmtpConnection(Dto.Domain, configuration.HostName)
 					{
 						State = SmtpConnectionState.Active
 					};
