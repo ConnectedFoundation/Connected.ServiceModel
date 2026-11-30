@@ -1,4 +1,5 @@
-﻿using Connected.Collections.Concurrent;
+﻿using Connected.Authentication;
+using Connected.Collections.Concurrent;
 using Connected.Collections.Queues;
 using Connected.Entities;
 using Connected.ServiceModel.Cdn.Smtp.Agent.Connections;
@@ -7,6 +8,7 @@ using Connected.ServiceModel.Cdn.Smtp.Dtos;
 using Connected.ServiceModel.Cdn.Smtp.Recipients;
 using Connected.ServiceModel.Cdn.Smtp.Recipients.Dtos;
 using Connected.Services;
+using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
 using MimeKit;
 
@@ -21,6 +23,9 @@ internal sealed class SmtpMessageQueueAction(
 	ILogger<SmtpMessageQueueAction> logger)
 	: QueueAction<IPrimaryKeyDto<long>>, IDisposable
 {
+	/// <summary>The longest a server's request to retry later is followed, in minutes.</summary>
+	private const int MaxRetryDelayMinutes = 60;
+
 	private TimeoutTask? _task;
 	private CancellationTokenSource? _cts;
 	private CancellationTokenRegistration _registration;
@@ -49,14 +54,6 @@ internal sealed class SmtpMessageQueueAction(
 		if (Message.Expire <= DateTimeOffset.UtcNow)
 		{
 			logger.LogWarning("{Message} ({Id})", SR.WrnExpired, Dto.Id);
-
-			if (recipient.Status != SmtpMessageRecipientStatus.Sent)
-				await recipients.Update(DtoFactory.Create<IUpdateSmtpMessageRecipientDto>(f =>
-				{
-					f.Id = recipient.Id;
-					f.Status = SmtpMessageRecipientStatus.Error;
-				}));
-
 			return;
 		}
 
@@ -226,8 +223,17 @@ internal sealed class SmtpMessageQueueAction(
 			f.Status = SmtpMessageRecipientStatus.Error;
 		});
 
-		await recipients.Update(dto);
-		await Postpone(TimeSpan.FromMinutes(Math.Max(1, delay)));
+		/*
+		 * The attempt is about to throw, which rolls back the scope of the job, so the status is written in a scope of
+		 * its own. Otherwise the recipient never shows the failure.
+		 */
+		await using (var scope = await Scope.Create().WithSystemIdentity())
+		{
+			await scope.ServiceProvider.GetRequiredService<ISmtpMessageRecipientService>().Update(dto);
+			await scope.Commit();
+		}
+
+		await Postpone(TimeSpan.FromMinutes(Math.Clamp(delay, 1, MaxRetryDelayMinutes)));
 	}
 
 	protected override void OnDisposing()
