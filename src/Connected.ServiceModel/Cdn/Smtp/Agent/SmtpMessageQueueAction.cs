@@ -49,6 +49,14 @@ internal sealed class SmtpMessageQueueAction(
 		if (Message.Expire <= DateTimeOffset.UtcNow)
 		{
 			logger.LogWarning("{Message} ({Id})", SR.WrnExpired, Dto.Id);
+
+			if (recipient.Status != SmtpMessageRecipientStatus.Sent)
+				await recipients.Update(DtoFactory.Create<IUpdateSmtpMessageRecipientDto>(f =>
+				{
+					f.Id = recipient.Id;
+					f.Status = SmtpMessageRecipientStatus.Error;
+				}));
+
 			return;
 		}
 
@@ -104,13 +112,13 @@ internal sealed class SmtpMessageQueueAction(
 			}
 			catch (OperationCanceledException)
 			{
-				await Fail(recipient, SR.ErrSendMailCancelled, 60);
+				await Fail(recipient, SR.ErrSendMailCancelled, 1);
 
 				throw;
 			}
 			catch (Exception ex)
 			{
-				await Fail(recipient, ex.Message, 60);
+				await Fail(recipient, ex.Message, 1);
 
 				throw;
 			}
@@ -181,7 +189,7 @@ internal sealed class SmtpMessageQueueAction(
 		}
 		catch (OperationCanceledException)
 		{
-			await Fail(recipient, SR.ErrSendMailCancelled, 60);
+			await Fail(recipient, SR.ErrSendMailCancelled, 1);
 
 			connection.Disconnect();
 
@@ -189,7 +197,7 @@ internal sealed class SmtpMessageQueueAction(
 		}
 		catch (Exception ex)
 		{
-			await Fail(recipient, ex.Message, 60);
+			await Fail(recipient, ex.Message, 1);
 
 			connection.Disconnect();
 
@@ -219,7 +227,7 @@ internal sealed class SmtpMessageQueueAction(
 		});
 
 		await recipients.Update(dto);
-		await Lease();
+		await Postpone(TimeSpan.FromMinutes(Math.Max(1, delay)));
 	}
 
 	protected override void OnDisposing()

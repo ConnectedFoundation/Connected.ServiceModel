@@ -145,7 +145,7 @@
     <value>Could not resolve domain</value>
   </data>
   <data name="WrnExpired" xml:space="preserve">
-    <value>Queue message expired. Returning to the queue.</value>
+    <value>Queue message expired. The recipient was marked as failed.</value>
   </data>
   <data name="WrnLifespan" xml:space="preserve">
     <value>Message could not be sent. Deadline passed. returning to the queue.</value>
