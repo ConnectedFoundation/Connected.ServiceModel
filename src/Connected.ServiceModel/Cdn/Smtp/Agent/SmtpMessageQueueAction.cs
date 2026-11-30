@@ -51,6 +51,12 @@ internal sealed class SmtpMessageQueueAction(
 			return;
 		}
 
+		if (recipient.Status == SmtpMessageRecipientStatus.Sent)
+		{
+			logger.LogInformation("Recipient {Id} was already sent.", Dto.Id);
+			return;
+		}
+
 		if (Message.Expire <= DateTimeOffset.UtcNow)
 		{
 			logger.LogWarning("{Message} ({Id})", SR.WrnExpired, Dto.Id);
@@ -178,25 +184,25 @@ internal sealed class SmtpMessageQueueAction(
 		{
 			var policy = new ResendPolicy(ex);
 
-			await Fail(recipient, ex.Message, policy.Delay);
-
 			connection.Disconnect();
+
+			await Fail(recipient, ex.Message, policy.Delay);
 
 			throw;
 		}
 		catch (OperationCanceledException)
 		{
-			await Fail(recipient, SR.ErrSendMailCancelled, 1);
-
 			connection.Disconnect();
+
+			await Fail(recipient, SR.ErrSendMailCancelled, 1);
 
 			throw;
 		}
 		catch (Exception ex)
 		{
-			await Fail(recipient, ex.Message, 1);
-
 			connection.Disconnect();
+
+			await Fail(recipient, ex.Message, 1);
 
 			throw;
 		}
@@ -204,36 +210,36 @@ internal sealed class SmtpMessageQueueAction(
 
 	private async Task Success(ISmtpMessageRecipient recipient)
 	{
-		var dto = DtoFactory.Create<IUpdateSmtpMessageRecipientDto>(f =>
-		{
-			f.Id = recipient.Id;
-			f.Status = SmtpMessageRecipientStatus.Sent;
-		});
-
-		await recipients.Update(dto);
+		await Save(recipient, SmtpMessageRecipientStatus.Sent);
 	}
 
 	private async Task Fail(ISmtpMessageRecipient recipient, string message, int delay)
 	{
 		logger.LogError("{Message}", message);
 
-		var dto = DtoFactory.Create<IUpdateSmtpMessageRecipientDto>(f =>
+		await Save(recipient, SmtpMessageRecipientStatus.Error);
+		await Postpone(TimeSpan.FromMinutes(Math.Clamp(delay, 1, MaxRetryDelayMinutes)));
+	}
+
+	/// <summary>
+	/// Writes the status of the recipient in a scope of its own and commits it.
+	/// </summary>
+	/// <remarks>
+	/// A failed attempt throws, which rolls back the scope of the job, so a status written there would be lost. Sent is
+	/// committed at once for the same reason: once the mail has left, a later failure must not turn it into an error
+	/// and send it again.
+	/// </remarks>
+	private static async Task Save(ISmtpMessageRecipient recipient, SmtpMessageRecipientStatus status)
+	{
+		await using var scope = await Scope.Create().WithSystemIdentity();
+
+		await scope.ServiceProvider.GetRequiredService<ISmtpMessageRecipientService>().Update(DtoFactory.Create<IUpdateSmtpMessageRecipientDto>(f =>
 		{
 			f.Id = recipient.Id;
-			f.Status = SmtpMessageRecipientStatus.Error;
-		});
+			f.Status = status;
+		}));
 
-		/*
-		 * The attempt is about to throw, which rolls back the scope of the job, so the status is written in a scope of
-		 * its own. Otherwise the recipient never shows the failure.
-		 */
-		await using (var scope = await Scope.Create().WithSystemIdentity())
-		{
-			await scope.ServiceProvider.GetRequiredService<ISmtpMessageRecipientService>().Update(dto);
-			await scope.Commit();
-		}
-
-		await Postpone(TimeSpan.FromMinutes(Math.Clamp(delay, 1, MaxRetryDelayMinutes)));
+		await scope.Commit();
 	}
 
 	protected override void OnDisposing()
