@@ -43,18 +43,19 @@ internal sealed class SmtpMessageQueueAction(
 		});
 
 		var recipient = (await recipients.Select(Dto)).Required();
+
+		if (recipient.Status == SmtpMessageRecipientStatus.Sent)
+		{
+			logger.LogInformation("Recipient {Id} was already sent.", Dto.Id);
+			return;
+		}
+
 		var smtpMessage = await messages.Select(DtoFactory.Create<IPrimaryKeyDto<long>>(f => f.Id = recipient.Head));
 
 		if (smtpMessage is null)
 		{
 			logger.LogWarning("{Message} ({Id})", SR.WrnMessageNotFound, Dto.Id);
 			await Save(recipient, SmtpMessageRecipientStatus.Error);
-			return;
-		}
-
-		if (recipient.Status == SmtpMessageRecipientStatus.Sent)
-		{
-			logger.LogInformation("Recipient {Id} was already sent.", Dto.Id);
 			return;
 		}
 
