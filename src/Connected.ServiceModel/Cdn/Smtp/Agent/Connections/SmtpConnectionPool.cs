@@ -31,7 +31,7 @@ internal sealed class SmtpConnectionPool(SmtpConfiguration configuration)
 				else
 				{
 
-					var newConnection = new SmtpConnection(domain)
+					var newConnection = new SmtpConnection(domain, configuration.HostName)
 					{
 						State = SmtpConnectionState.Active
 					};
