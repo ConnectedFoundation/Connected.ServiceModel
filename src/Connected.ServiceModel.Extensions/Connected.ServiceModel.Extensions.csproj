@@ -16,4 +16,8 @@
     <ProjectReference Include="..\Connected.ServiceModel.Model\Connected.ServiceModel.Model.csproj" />
   </ItemGroup>
 
+  <ItemGroup>
+    <InternalsVisibleTo Include="Connected.ServiceModel.Tests" />
+  </ItemGroup>
+
 </Project>
