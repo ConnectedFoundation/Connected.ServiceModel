@@ -4,6 +4,7 @@ using Connected.Services;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.FileProviders;
 using Microsoft.Extensions.FileProviders.Physical;
+using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Primitives;
 
 namespace Connected.ServiceModel.Storage.FileSystem;
@@ -11,7 +12,7 @@ namespace Connected.ServiceModel.Storage.FileSystem;
 internal sealed class AvatarFileProvider
 	: IFileProvider
 {
-	private const string RootPath = "/static/avatar";
+	internal const string RootPath = "/static/avatar";
 	public IDirectoryContents GetDirectoryContents(string subpath)
 	{
 		throw new NotImplementedException();
@@ -35,7 +36,13 @@ internal sealed class AvatarFileProvider
 		if (file is null)
 			return new NotFoundFileInfo(subpath);
 
-		return new PhysicalFileInfo(file);
+		var info = new PhysicalFileInfo(file);
+
+		// It is answered like a user without an avatar, so this is the only trace of a lost file
+		if (!info.Exists)
+			scope.ServiceProvider.GetService<ILogger<AvatarFileProvider>>()?.LogWarning("The avatar '{Path}' is recorded but its file is missing.", subpath);
+
+		return info;
 	}
 
 	public IChangeToken Watch(string filter)
