@@ -21,7 +21,9 @@ internal sealed class Bootstrapper
 		{
 			var request = context.Request;
 
-			if ((HttpMethods.IsGet(request.Method) || HttpMethods.IsHead(request.Method))
+			// A route an application maps under the path answers for itself
+			if (context.GetEndpoint() is null
+				&& (HttpMethods.IsGet(request.Method) || HttpMethods.IsHead(request.Method))
 				&& request.Path.StartsWithSegments(AvatarFileProvider.RootPath))
 			{
 				context.Response.StatusCode = StatusCodes.Status204NoContent;
