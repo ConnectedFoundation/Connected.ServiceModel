@@ -1,4 +1,5 @@
-﻿using Connected.Collections.Concurrent;
+﻿using Connected.Authentication;
+using Connected.Collections.Concurrent;
 using Connected.Collections.Queues;
 using Connected.Entities;
 using Connected.ServiceModel.Cdn.Smtp.Agent.Connections;
@@ -7,6 +8,7 @@ using Connected.ServiceModel.Cdn.Smtp.Dtos;
 using Connected.ServiceModel.Cdn.Smtp.Recipients;
 using Connected.ServiceModel.Cdn.Smtp.Recipients.Dtos;
 using Connected.Services;
+using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
 using MimeKit;
 
@@ -21,6 +23,9 @@ internal sealed class SmtpMessageQueueAction(
 	ILogger<SmtpMessageQueueAction> logger)
 	: QueueAction<IPrimaryKeyDto<long>>, IDisposable
 {
+	/// <summary>The longest a server's request to retry later is followed, in minutes.</summary>
+	private const int MaxRetryDelayMinutes = 60;
+
 	private TimeoutTask? _task;
 	private CancellationTokenSource? _cts;
 	private CancellationTokenRegistration _registration;
@@ -38,17 +43,26 @@ internal sealed class SmtpMessageQueueAction(
 		});
 
 		var recipient = (await recipients.Select(Dto)).Required();
+
+		if (recipient.Status == SmtpMessageRecipientStatus.Sent)
+		{
+			logger.LogInformation("Recipient {Id} was already sent.", Dto.Id);
+			return;
+		}
+
 		var smtpMessage = await messages.Select(DtoFactory.Create<IPrimaryKeyDto<long>>(f => f.Id = recipient.Head));
 
 		if (smtpMessage is null)
 		{
 			logger.LogWarning("{Message} ({Id})", SR.WrnMessageNotFound, Dto.Id);
+			await Save(recipient, SmtpMessageRecipientStatus.Error);
 			return;
 		}
 
 		if (Message.Expire <= DateTimeOffset.UtcNow)
 		{
 			logger.LogWarning("{Message} ({Id})", SR.WrnExpired, Dto.Id);
+			await Save(recipient, SmtpMessageRecipientStatus.Error);
 			return;
 		}
 
@@ -85,14 +99,11 @@ internal sealed class SmtpMessageQueueAction(
 
 		foreach (var middleware in middlewares)
 		{
+			bool handled;
+
 			try
 			{
-				if (await middleware.Invoke(dispatcherDto))
-				{
-					await Success(recipient);
-
-					return true;
-				}
+				handled = await middleware.Invoke(dispatcherDto);
 			}
 			catch (SmtpException ex)
 			{
@@ -104,15 +115,22 @@ internal sealed class SmtpMessageQueueAction(
 			}
 			catch (OperationCanceledException)
 			{
-				await Fail(recipient, SR.ErrSendMailCancelled, 60);
+				await Fail(recipient, SR.ErrSendMailCancelled, 1);
 
 				throw;
 			}
 			catch (Exception ex)
 			{
-				await Fail(recipient, ex.Message, 60);
+				await Fail(recipient, ex.Message, 1);
 
 				throw;
+			}
+
+			if (handled)
+			{
+				await Success(recipient);
+
+				return true;
 			}
 		}
 
@@ -126,6 +144,7 @@ internal sealed class SmtpMessageQueueAction(
 		if (domain is null)
 		{
 			logger.LogWarning("{Message} {Domain}", SR.WrnCouldNotResolveDomain, recipient.Email);
+			await Save(recipient, SmtpMessageRecipientStatus.Error);
 			return;
 		}
 
@@ -166,60 +185,79 @@ internal sealed class SmtpMessageQueueAction(
 
 			connection.Connect(token);
 			connection.Send(token, email, recipient.Email);
-
-			await Success(recipient);
 		}
 		catch (SmtpException ex)
 		{
 			var policy = new ResendPolicy(ex);
 
-			await Fail(recipient, ex.Message, policy.Delay);
-
 			connection.Disconnect();
+
+			await Fail(recipient, ex.Message, policy.Delay);
 
 			throw;
 		}
 		catch (OperationCanceledException)
 		{
-			await Fail(recipient, SR.ErrSendMailCancelled, 60);
-
 			connection.Disconnect();
+
+			await Fail(recipient, SR.ErrSendMailCancelled, 1);
 
 			throw;
 		}
 		catch (Exception ex)
 		{
-			await Fail(recipient, ex.Message, 60);
-
 			connection.Disconnect();
+
+			await Fail(recipient, ex.Message, 1);
 
 			throw;
 		}
+
+		await Success(recipient);
 	}
 
 	private async Task Success(ISmtpMessageRecipient recipient)
 	{
-		var dto = DtoFactory.Create<IUpdateSmtpMessageRecipientDto>(f =>
-		{
-			f.Id = recipient.Id;
-			f.Status = SmtpMessageRecipientStatus.Sent;
-		});
-
-		await recipients.Update(dto);
+		await Save(recipient, SmtpMessageRecipientStatus.Sent);
 	}
 
 	private async Task Fail(ISmtpMessageRecipient recipient, string message, int delay)
 	{
 		logger.LogError("{Message}", message);
 
-		var dto = DtoFactory.Create<IUpdateSmtpMessageRecipientDto>(f =>
+		/*
+		 * Error is final for whoever reads the status (a notice is failed for good on it), so it is written only when no
+		 * attempt is left. Until then the recipient keeps waiting and the message is retried later.
+		 */
+		if (Message.DequeueCount >= Message.MaxDequeueCount)
+		{
+			await Save(recipient, SmtpMessageRecipientStatus.Error);
+
+			return;
+		}
+
+		await Postpone(TimeSpan.FromMinutes(Math.Clamp(delay, 1, MaxRetryDelayMinutes)));
+	}
+
+	/// <summary>
+	/// Writes the status of the recipient in a scope of its own and commits it.
+	/// </summary>
+	/// <remarks>
+	/// A failed attempt throws, which rolls back the scope of the job, so a status written there would be lost. Sent is
+	/// committed at once for the same reason: once the mail has left, a later failure must not turn it into an error
+	/// and send it again.
+	/// </remarks>
+	private static async Task Save(ISmtpMessageRecipient recipient, SmtpMessageRecipientStatus status)
+	{
+		await using var scope = await Scope.Create().WithSystemIdentity();
+
+		await scope.ServiceProvider.GetRequiredService<ISmtpMessageRecipientService>().Update(DtoFactory.Create<IUpdateSmtpMessageRecipientDto>(f =>
 		{
 			f.Id = recipient.Id;
-			f.Status = SmtpMessageRecipientStatus.Error;
-		});
+			f.Status = status;
+		}));
 
-		await recipients.Update(dto);
-		await Lease();
+		await scope.Commit();
 	}
 
 	protected override void OnDisposing()
