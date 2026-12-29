@@ -11,7 +11,7 @@ namespace Connected.ServiceModel.Storage.FileSystem;
 internal sealed class AvatarFileProvider
 	: IFileProvider
 {
-	private const string RootPath = "/static/avatar";
+	internal const string RootPath = "/static/avatar";
 	public IDirectoryContents GetDirectoryContents(string subpath)
 	{
 		throw new NotImplementedException();
